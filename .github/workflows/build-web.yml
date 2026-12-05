@@ -1,0 +1,44 @@
+name: Build OpenRB-338 browser version
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Install pinned Rust toolchain and WebAssembly target
+        run: |
+          rustup toolchain install 1.99.1 --profile minimal --target wasm32-unknown-unknown
+          rustup default 1.99.1
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: openrb-web
+
+      - name: Install wasm-bindgen CLI
+        run: cargo install wasm-bindgen-cli --version 0.2.129 --locked
+
+      - name: Build browser application and AudioWorklet
+        run: scripts/build-web.sh
+
+      - name: Package browser build
+        run: |
+          cd dist/web
+          zip -r ../../openrb-338-web-build.zip .
+
+      - name: Upload browser build
+        uses: actions/upload-artifact@v4
+        with:
+          name: openrb-338-web-build
+          path: openrb-338-web-build.zip
+          if-no-files-found: error
+          retention-days: 30
