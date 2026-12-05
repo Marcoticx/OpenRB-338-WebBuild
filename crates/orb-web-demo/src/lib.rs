@@ -299,9 +299,11 @@ impl ModLabEngine {
         if self.out.take_stopped() { self.player.stop_offline(); }
         if self.out.poll_recovery().is_some() {
             let pending = self.player.reconnect(Box::new(self.out.transport()), Some(self.kit.clone()));
-            if let Ok(empty) = self.player.build_new(Some(self.kit.clone())) {
-                let _ = self.player.send(Command::Load(empty));
-                for command in pending { let _ = self.player.send(command); }
+            let empty = self.player.build_new(Some(self.kit.clone()));
+            if self.player.send(Command::Load(empty)).is_ok() {
+                for command in pending {
+                    let _ = self.player.send(command);
+                }
             } else {
                 self.out.restore_failed();
             }
