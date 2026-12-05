@@ -193,3 +193,128 @@ impl Demo {
         )
     }
 }
+
+// --- REBIRTH 338 MOD LAB bridge (task: first native-engine integration proof) ---
+// Kept beside the upstream demo so it uses the same, documented WebOutput/remote::Player path.
+use orb_engine::song::Device;
+
+#[wasm_bindgen]
+pub struct ModLabEngine {
+    out: WebOutput,
+    player: Player,
+    kit: Arc<SampleSet>,
+}
+
+/// Starts the OpenRB worklet and creates a fresh empty song for the MOD LAB adapter.
+#[wasm_bindgen]
+pub async fn start_modlab(worklet_url: String) -> Result<ModLabEngine, JsValue> {
+    let out = WebOutput::start(&worklet_url).await?;
+    out.enable_rebuild();
+    let kit = rbm::standard::builtin_samples();
+    let mut player = Player::new(
+        Arc::new(Tables::new()),
+        Some(kit.clone()),
+        Box::new(out.transport()),
+    );
+    let empty = player.build_new(Some(kit.clone()));
+    player.send(Command::Load(empty)).map_err(|_| JsValue::from_str("OpenRB refused the initial empty song"))?;
+    Ok(ModLabEngine { out, player, kit })
+}
+
+impl ModLabEngine {
+    fn send_checked(&mut self, command: Command) -> Result<(), JsValue> {
+        self.player.send(command).map_err(|_| JsValue::from_str("OpenRB refused the command"))
+    }
+}
+
+#[wasm_bindgen]
+impl ModLabEngine {
+    /// Selects one of the four native pattern devices: 0/1 = TB-303 A/B, 2 = TR-808, 3 = TR-909.
+    pub fn select_pattern(&mut self, device: u8, pattern: u8) -> Result<(), JsValue> {
+        let d = match device {
+            0 => Device::Tb303_1,
+            1 => Device::Tb303_2,
+            2 => Device::Tr808,
+            3 => Device::Tr909,
+            _ => return Err(JsValue::from_str("device must be 0..3")),
+        };
+        self.send_checked(Command::DeviceParam { device: d, ctrl: 1, value: pattern.min(31) })
+    }
+
+    /// Sends one complete 98-byte TB-303 pattern to the original engine.
+    pub fn set_303_pattern(&mut self, machine: u8, pattern: u8, bytes: &[u8]) -> Result<(), JsValue> {
+        let d = match machine {
+            0 => Device::Tb303_1,
+            1 => Device::Tb303_2,
+            _ => return Err(JsValue::from_str("303 machine must be 0 or 1")),
+        };
+        if bytes.len() != 98 { return Err(JsValue::from_str("a TB-303 pattern must contain exactly 98 bytes")); }
+        self.send_checked(Command::Pattern { device: d, pattern: pattern.min(31), bytes: bytes.to_vec().into_boxed_slice() })
+    }
+
+    /// Sends one complete 194-byte TR-808 or TR-909 pattern to the original engine.
+    pub fn set_drum_pattern(&mut self, machine: u8, pattern: u8, bytes: &[u8]) -> Result<(), JsValue> {
+        let d = match machine {
+            0 => Device::Tr808,
+            1 => Device::Tr909,
+            _ => return Err(JsValue::from_str("drum machine must be 0 (808) or 1 (909)")),
+        };
+        if bytes.len() != 194 { return Err(JsValue::from_str("a drum pattern must contain exactly 194 bytes")); }
+        self.send_checked(Command::Pattern { device: d, pattern: pattern.min(31), bytes: bytes.to_vec().into_boxed_slice() })
+    }
+
+    /// Sets one of the device's original controller values (0..127).
+    pub fn set_parameter(&mut self, device: u8, controller: u8, value: u8) -> Result<(), JsValue> {
+        let d = match device {
+            0 => Device::Tb303_1,
+            1 => Device::Tb303_2,
+            2 => Device::Tr808,
+            3 => Device::Tr909,
+            _ => return Err(JsValue::from_str("device must be 0..3")),
+        };
+        self.send_checked(Command::DeviceParam { device: d, ctrl: controller, value: value.min(127) })
+    }
+
+    pub fn set_machine_enabled(&mut self, device: u8, enabled: bool) -> Result<(), JsValue> {
+        self.set_parameter(device, 0, if enabled { 1 } else { 0 })
+    }
+
+    pub fn set_tempo(&mut self, bpm: f64) -> Result<(), JsValue> {
+        let milli = (bpm.clamp(60.0, 300.0) * 1000.0).round() as u32;
+        self.send_checked(Command::Tempo(milli))
+    }
+
+    pub fn set_master(&mut self, value: u8) -> Result<(), JsValue> {
+        self.send_checked(Command::Master(value.min(127)))
+    }
+
+    pub fn play(&mut self) -> Result<(), JsValue> { self.send_checked(Command::Play) }
+    pub fn stop(&mut self) -> Result<(), JsValue> { self.send_checked(Command::Stop) }
+
+    /// Must be called from a user gesture to satisfy browser autoplay policies.
+    pub fn resume(&self) -> Result<(), JsValue> { self.out.resume().map(|_| ()) }
+
+    /// Polls engine state and performs the upstream audio-worklet recovery path.
+    pub fn poll(&mut self) -> String {
+        if self.out.take_stopped() { self.player.stop_offline(); }
+        if self.out.poll_recovery().is_some() {
+            let pending = self.player.reconnect(Box::new(self.out.transport()), Some(self.kit.clone()));
+            if let Ok(empty) = self.player.build_new(Some(self.kit.clone())) {
+                let _ = self.player.send(Command::Load(empty));
+                for command in pending { let _ = self.player.send(command); }
+            } else {
+                self.out.restore_failed();
+            }
+        }
+        let snapshot = *self.player.snapshot();
+        let errors = self.player.take_errors();
+        let errors_array = js_sys::Array::new();
+        for error in errors { errors_array.push(&JsValue::from_str(&error)); }
+        let errors_json = js_sys::JSON::stringify(&errors_array)
+            .ok().and_then(|v| v.as_string()).unwrap_or_else(|| "[]".into());
+        format!("{{\"playing\":{},\"tempo\":{},\"tick\":{},\"bar\":{},\"unapplied\":{},\"rate\":{},\"errors\":{}}}",
+            snapshot.playing, snapshot.tempo as f64 / 1000.0, snapshot.tick,
+            snapshot.tick / 768 + 1, self.player.unapplied(),
+            self.player.rate().map_or("null".into(), |r| r.to_string()), errors_json)
+    }
+}

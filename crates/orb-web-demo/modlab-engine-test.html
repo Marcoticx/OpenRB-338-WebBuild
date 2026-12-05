@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>REBIRTH 338 MOD LAB — OpenRB Engine Test</title>
+<style>
+:root{color-scheme:dark;font-family:Arial,sans-serif;background:#101014;color:#e8e8ed}body{max-width:980px;margin:32px auto;padding:0 18px}h1{letter-spacing:.08em;font-size:22px}p{color:#aaa}button,input,select{font:inherit}button{background:#262630;color:#eee;border:1px solid #555;border-radius:4px;padding:9px 14px;cursor:pointer}button.active{background:#e58b24;color:#111;border-color:#ffc06a}.transport{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:20px 0}.steps{display:grid;grid-template-columns:repeat(8,minmax(54px,1fr));gap:8px;margin:18px 0}.step{height:60px;font-weight:bold}.step.on{background:#e58b24;color:#111;border-color:#ffd18b}.controls{display:flex;gap:18px;flex-wrap:wrap;margin:20px 0}.controls label{display:grid;gap:7px;color:#bbb;font-size:12px;min-width:145px}.controls input{width:160px}pre{background:#191920;border:1px solid #333;padding:14px;white-space:pre-wrap;min-height:44px;color:#9bd7a7}.status{color:#9bd7a7}small{color:#888}
+</style>
+</head>
+<body>
+<h1>REBIRTH 338 · MOD LAB</h1>
+<h2>OpenRB native engine — first pattern test</h2>
+<p>This is an isolated audio-engine test. It uses the OpenRB-338 AudioWorklet and its original TB-303 pattern format. The existing MOD LAB interface is not changed in this test stage.</p>
+<div class="transport">
+  <button id="play">PLAY</button><button id="stop">STOP</button>
+  <label>BPM <input id="tempo" type="number" min="60" max="300" value="128" style="width:75px"></label>
+  <label>NOTE <select id="note"><option value="0">C</option><option value="2">D</option><option value="5">F</option><option value="7">G</option><option value="9">A</option><option value="12">C (octave)</option><option value="14">D (octave)</option></select></label>
+</div>
+<h3>TB-303 A · Pattern A1 · 16 Steps</h3>
+<div class="steps" id="steps"></div>
+<div class="controls">
+  <label>TUNE <output id="tuneOut">0</output><input id="tune" type="range" min="-12" max="12" value="0"></label>
+  <label>CUTOFF <output id="cutOut">2600</output><input id="cutoff" type="range" min="150" max="9000" value="2600"></label>
+  <label>RESONANCE <output id="resOut">12</output><input id="res" type="range" min="0" max="18" value="12"></label>
+  <label>ENV MOD <output id="envOut">70</output><input id="env" type="range" min="0" max="100" value="70"></label>
+  <label>DECAY <output id="decayOut">380</output><input id="decay" type="range" min="80" max="900" value="380"></label>
+</div>
+<p class="status" id="status">Loading OpenRB WebAssembly…</p>
+<pre id="state">Waiting for engine…</pre>
+<script type="module">
+import init, { start_modlab } from "./pkg/orb_web_demo.js";
+const $ = id => document.getElementById(id);
+let engine = null;
+const on = Array(16).fill(false);
+const noteBytes = () => {
+  const b = new Uint8Array(98); b[0]=0; b[1]=16;
+  const note = Number($("note").value);
+  for(let i=0;i<16;i++){
+    const at=2+i*6;
+    b[at]=note; b[at+1]=0; b[at+2]=(i===4||i===12)?1:0;
+    b[at+3]=0; b[at+4]=0; b[at+5]=on[i]?0:1;
+  }
+  return b;
+};
+function sendPattern(){ if(engine) engine.set_303_pattern(0,0,noteBytes()); }
+function draw(){
+  const host=$("steps");host.innerHTML="";
+  on.forEach((v,i)=>{const b=document.createElement("button");b.className="step"+(v?" on":"");b.textContent=String(i+1).padStart(2,"0");b.onclick=()=>{on[i]=!on[i];b.classList.toggle("on",on[i]);sendPattern()};host.append(b)});
+}
+function map(v,min,max){return Math.max(0,Math.min(127,Math.round((v-min)/(max-min)*127)))}
+function syncParams(){
+  if(!engine)return;
+  engine.set_parameter(0,2,Math.round((Number($("tune").value)+12)*127/24));
+  engine.set_parameter(0,3,map(Number($("cutoff").value),150,9000));
+  engine.set_parameter(0,4,map(Number($("res").value),0,18));
+  engine.set_parameter(0,5,map(Number($("env").value),0,100));
+  engine.set_parameter(0,6,map(Number($("decay").value),80,900));
+  for(const [id,out] of [["tune","tuneOut"],["cutoff","cutOut"],["res","resOut"],["env","envOut"],["decay","decayOut"]])$(out).textContent=$(id).value;
+}
+try{
+  await init();
+  engine=await start_modlab("./orb_worklet.wasm");
+  engine.set_machine_enabled(0,true);
+  engine.set_machine_enabled(1,false);
+  engine.set_machine_enabled(2,false);
+  engine.set_machine_enabled(3,false);
+  engine.select_pattern(0,0);
+  engine.set_tempo(128);
+  draw();sendPattern();syncParams();
+  $("status").textContent="OpenRB engine ready. Click PLAY to start audio.";
+  $("play").onclick=()=>{try{engine.resume();engine.play()}catch(e){$("status").textContent="PLAY error: "+e}};
+  $("stop").onclick=()=>engine.stop();
+  $("tempo").onchange=()=>engine.set_tempo(Number($("tempo").value));
+  for(const id of ["tune","cutoff","res","env","decay"])$(id).oninput=syncParams;
+  setInterval(()=>{if(engine){try{$("state").textContent=engine.poll()}catch(e){$("state").textContent=String(e)}}},250);
+}catch(e){console.error(e);$("status").textContent="Engine failed to start: "+e;}
+</script>
+</body>
+</html>

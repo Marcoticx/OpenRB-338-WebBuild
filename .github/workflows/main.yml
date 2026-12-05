@@ -1,4 +1,4 @@
-name: Build OpenRB-338 WebAssembly
+name: Build OpenRB-338 and MOD LAB engine test
 
 on:
   workflow_dispatch:
@@ -12,10 +12,9 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-
     steps:
       - name: Get source code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Install system dependencies
         run: |
@@ -28,26 +27,13 @@ jobs:
       - name: Install wasm-bindgen
         run: cargo install wasm-bindgen-cli --version 0.2.129 --locked
 
-      - name: Build OpenRB-338 for the web
+      - name: Build OpenRB-338 web application
         run: bash scripts/build-web.sh
 
-      - name: Collect web build files
-        run: |
-          mkdir -p dist
-          find . -type f \( \
-            -name "orb_worklet.wasm" -o \
-            -name "orb_web.js" -o \
-            -name "orb_web_bg.wasm" -o \
-            -name "processor.js" -o \
-            -name "index.html" \
-          \) \
-          -not -path "./.git/*" \
-          -not -path "./target/*" \
-          -exec cp --parents {} dist/ \;
-          echo "Collected files:"
-          find dist -type f
+      - name: Build MOD LAB engine test adapter
+        run: bash scripts/build-modlab.sh
 
-      - name: Upload WebAssembly build
+      - name: Upload web builds
         uses: actions/upload-artifact@v4
         with:
           name: OpenRB-338-WebBuild
