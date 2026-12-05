@@ -1,0 +1,55 @@
+name: Build OpenRB-338 WebAssembly
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Get source code
+        uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y binaryen
+
+      - name: Install WebAssembly target
+        run: rustup target add wasm32-unknown-unknown
+
+      - name: Install wasm-bindgen
+        run: cargo install wasm-bindgen-cli --version 0.2.129 --locked
+
+      - name: Build OpenRB-338 for the web
+        run: bash scripts/build-web.sh
+
+      - name: Collect web build files
+        run: |
+          mkdir -p dist
+          find . -type f \( \
+            -name "orb_worklet.wasm" -o \
+            -name "orb_web.js" -o \
+            -name "orb_web_bg.wasm" -o \
+            -name "processor.js" -o \
+            -name "index.html" \
+          \) \
+          -not -path "./.git/*" \
+          -not -path "./target/*" \
+          -exec cp --parents {} dist/ \;
+          echo "Collected files:"
+          find dist -type f
+
+      - name: Upload WebAssembly build
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpenRB-338-WebBuild
+          path: dist/
+          if-no-files-found: error
